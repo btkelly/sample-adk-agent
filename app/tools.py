@@ -12,8 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any
+from typing import Any, Optional
 from google.adk.tools import ToolContext
+from pydantic import BaseModel, Field
+
+
+class GarageOperationResponse(BaseModel):
+    """Schema for single vehicle build save and delete operations."""
+    status: str = Field(description="Operation status: 'success' or 'not_found'")
+    error_code: Optional[str] = Field(default=None, description="Error code if operation failed")
+    message: str = Field(description="Summary of the operation outcome")
+    build: Optional[dict[str, Any]] = Field(default=None, description="The saved or affected vehicle build dictionary")
+    total_saved_builds: Optional[int] = Field(default=None, description="Current total count of saved builds")
+    available_build_names: Optional[list[str]] = Field(default=None, description="Existing build names in garage when not found")
+    recovery_instruction: Optional[str] = Field(default=None, description="Deterministic instructions for the agent on how to recover or assist the user")
+
+
+class GarageListResponse(BaseModel):
+    """Schema for listing all saved vehicle builds."""
+    status: str = Field(description="Operation status: 'success'")
+    message: Optional[str] = Field(default=None, description="Summary message")
+    saved_builds: list[dict[str, Any]] = Field(description="List of saved vehicle build dictionaries")
+    count: int = Field(description="Total number of builds stored in the garage")
 
 
 def save_vehicle_build(
@@ -38,7 +58,7 @@ def save_vehicle_build(
         configuration_details: A detailed summary of selected packages, options, colors, and customizations.
 
     Returns:
-        A dictionary containing the status of the save operation and the current list of saved builds.
+        A dictionary matching GarageOperationResponse containing the status and updated build list.
     """
     saved_builds = tool_context.state.get("user:saved_builds", [])
     if not isinstance(saved_builds, list):
@@ -54,7 +74,6 @@ def save_vehicle_build(
         "configuration_details": configuration_details,
     }
 
-    # Check if a build with this name already exists and update it, else append
     updated = False
     new_builds: list[dict[str, Any]] = []
     for existing in saved_builds:
@@ -73,37 +92,40 @@ def save_vehicle_build(
     tool_context.state["user:saved_builds"] = new_builds
 
     action = "updated" if updated else "saved"
-    return {
-        "status": "success",
-        "message": f"Vehicle build '{build_name}' {action} successfully.",
-        "build": build_entry,
-        "total_saved_builds": len(new_builds),
-    }
+    response_model = GarageOperationResponse(
+        status="success",
+        message=f"Vehicle build '{build_name}' {action} successfully.",
+        build=build_entry,
+        total_saved_builds=len(new_builds),
+    )
+    return response_model.model_dump(exclude_none=True)
 
 
 def list_saved_builds(tool_context: ToolContext) -> dict[str, Any]:
     """Retrieves all vehicle builds saved by the user across sessions.
 
     Returns:
-        A dictionary with the list of saved vehicle builds and the total count.
+        A dictionary matching GarageListResponse with the list of saved vehicle builds and total count.
     """
     saved_builds = tool_context.state.get("user:saved_builds", [])
     if not isinstance(saved_builds, list):
         saved_builds = []
 
     if not saved_builds:
-        return {
-            "status": "success",
-            "message": "No vehicle builds saved yet.",
-            "saved_builds": [],
-            "count": 0,
-        }
+        response_model = GarageListResponse(
+            status="success",
+            message="No vehicle builds saved yet.",
+            saved_builds=[],
+            count=0,
+        )
+        return response_model.model_dump(exclude_none=True)
 
-    return {
-        "status": "success",
-        "saved_builds": saved_builds,
-        "count": len(saved_builds),
-    }
+    response_model = GarageListResponse(
+        status="success",
+        saved_builds=saved_builds,
+        count=len(saved_builds),
+    )
+    return response_model.model_dump(exclude_none=True)
 
 
 def delete_saved_build(
@@ -116,7 +138,7 @@ def delete_saved_build(
         build_name: The exact name of the vehicle build to delete (case-insensitive).
 
     Returns:
-        A dictionary with the status of the deletion operation and remaining saved builds.
+        A dictionary matching GarageOperationResponse with deletion outcome and remaining builds.
     """
     saved_builds = tool_context.state.get("user:saved_builds", [])
     if not isinstance(saved_builds, list):
@@ -130,15 +152,25 @@ def delete_saved_build(
     ]
 
     if len(remaining_builds) == initial_count:
-        return {
-            "status": "not_found",
-            "message": f"No saved vehicle build found with name '{build_name}'.",
-            "saved_builds": saved_builds,
-        }
+        existing_names = [b.get("build_name") for b in saved_builds if isinstance(b, dict) and b.get("build_name")]
+        response_model = GarageOperationResponse(
+            status="not_found",
+            error_code="BUILD_NAME_NOT_FOUND",
+            message=f"No saved vehicle build found with name '{build_name}'.",
+            available_build_names=existing_names,
+            recovery_instruction=(
+                f"The exact build name '{build_name}' does not exist in the garage. "
+                f"Please inspect `available_build_names` ({existing_names}) and politely ask the user "
+                "if they meant one of those existing builds before attempting another deletion, "
+                "or list all saved builds for clarification."
+            ),
+        )
+        return response_model.model_dump(exclude_none=True)
 
     tool_context.state["user:saved_builds"] = remaining_builds
-    return {
-        "status": "success",
-        "message": f"Deleted vehicle build '{build_name}'.",
-        "remaining_builds": remaining_builds,
-    }
+    response_model = GarageOperationResponse(
+        status="success",
+        message=f"Deleted vehicle build '{build_name}'.",
+        total_saved_builds=len(remaining_builds),
+    )
+    return response_model.model_dump(exclude_none=True)

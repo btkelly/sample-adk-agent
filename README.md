@@ -15,6 +15,29 @@ The **Automotive Shopping Agent** demonstrates a multi-agent architectural patte
 
 ---
 
+## 🏛️ Advanced ADK Architecture & Governance Patterns
+
+This repository implements several enterprise-grade architectural patterns available in Google ADK, providing practical examples of safety, memory management, and observability:
+
+### 1. Strict Pydantic Output Schemas & Deterministic Error Recovery (`app/tools.py`)
+- **Strict Schemas**: Instead of returning unstructured dictionaries, tools define explicit `pydantic.BaseModel` return models (`GarageOperationResponse`, `GarageListResponse`). ADK automatically converts these models into strict JSON schemas (`JSON_SCHEMA_FOR_FUNC_DECL`) for Gemini, guaranteeing predictable tool outputs.
+- **Deterministic Error Recovery**: When a tool operation fails (e.g., when `delete_saved_build` cannot find a build name), the return payload includes an explicit `recovery_instruction` field along with `available_build_names`. This gives the LLM deterministic, programmed instructions on how to self-correct and ask the user clarifying questions rather than hallucinating or dead-ending.
+
+### 2. Context Window Optimization (`app/agent.py`)
+- **Events Compaction (`EventsCompactionConfig`)**: Over long multi-turn sessions, chat history can exceed optimal token limits. The `App` is configured with an `LlmEventSummarizer` that automatically compresses older turns in a sliding window (`compaction_interval=12, overlap_size=3`), keeping the active context window concise and relevant.
+- **Vertex AI Context Caching (`ContextCacheConfig`)**: Configures automatic caching for invariant context and system instructions (`min_tokens=2048, ttl_seconds=1800`), dramatically reducing latency and token consumption across repeated requests in a session.
+- **Async Memory Consolidation (`after_agent_callback`)**: Uses a non-blocking `after_agent_callback` to asynchronously consolidate short-term session turns into cross-session user memory (`Memory Bank`).
+
+### 3. Lifecycle Plugins for Safety & Observability (`app/plugins/`)
+ADK's `BasePlugin` architecture allows developers to intercept and modify requests across four key lifecycles (`before_model_callback`, `after_model_callback`, `before_tool_callback`, `after_tool_callback`):
+- **`AutomotiveGovernancePlugin` (Safety & Guardrails)**: Intercepts user requests in `before_model_callback` before model execution begins. If a prompt injection attempt or prohibited instruction override is detected, the plugin blocks the request and returns an immediate safety response.
+- **`PiiRedactionAndAuditPlugin` (Observability & PII Scrubbing)**: Scans both user prompts (`before_model_callback`) and model outputs (`after_model_callback`) using precompiled regular expressions to automatically scrub sensitive PII—such as phone numbers (`[REDACTED_PHONE]`), email addresses (`[REDACTED_EMAIL]`), and Vehicle Identification Numbers (`[REDACTED_VIN]`)—before traces are saved. Additionally, it logs structured JSON records (`log_struct`) comparing `tool_intent` (`before_tool_callback`) against actual `tool_outcome` (`after_tool_callback`) for complete auditability.
+
+### 4. Human-in-the-Loop (HITL) Execution Gate (`app/agent.py`)
+- **`require_confirmation=True`**: Destructive operations like deleting a saved vehicle build are wrapped in `FunctionTool(delete_saved_build, require_confirmation=True)`. Combined with `ResumabilityConfig(is_resumable=True)` on the `App` object, this creates an explicit confirmation gate that pauses execution and requires human approval before destructive changes occur.
+
+---
+
 ## 📚 Learning & Reference Documentation
 
 To learn more about building agents with ADK and the command-line workflow toolkit, consult the official documentation:

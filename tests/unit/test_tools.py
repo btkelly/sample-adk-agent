@@ -85,7 +85,7 @@ def test_update_existing_vehicle_build() -> None:
 
 
 def test_delete_vehicle_build() -> None:
-    """Test deleting a saved vehicle build."""
+    """Test deleting a saved vehicle build and verifying explicit recovery instructions."""
     mock_context = MagicMock(spec=ToolContext)
     mock_context.state = {
         "user:saved_builds": [
@@ -97,6 +97,9 @@ def test_delete_vehicle_build() -> None:
     # Delete non-existent build
     res_not_found = delete_saved_build("Rig 3", tool_context=mock_context)
     assert res_not_found["status"] == "not_found"
+    assert res_not_found["error_code"] == "BUILD_NAME_NOT_FOUND"
+    assert "Rig 1" in res_not_found["available_build_names"]
+    assert "recovery_instruction" in res_not_found
     assert len(mock_context.state["user:saved_builds"]) == 2
 
     # Delete existing build

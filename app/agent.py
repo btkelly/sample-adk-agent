@@ -14,12 +14,33 @@
 # limitations under the License.
 
 from google.adk.agents import Agent
-from google.adk.apps import App
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.context_cache_config import ContextCacheConfig
+from google.adk.apps import App, ResumabilityConfig
+from google.adk.apps.app import EventsCompactionConfig
+from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
 from google.adk.models import Gemini
-from google.adk.tools import AgentTool, google_search
+from google.adk.tools import AgentTool, FunctionTool, google_search
 from google.genai import types
 
+from app.plugins import AutomotiveGovernancePlugin, PiiRedactionAndAuditPlugin
 from app.tools import delete_saved_build, list_saved_builds, save_vehicle_build
+
+
+async def consolidate_session_memory_callback(callback_context: CallbackContext) -> None:
+    """Asynchronously consolidates session history into long-term user memory across turns."""
+    try:
+        if hasattr(callback_context, "add_session_to_memory"):
+            await callback_context.add_session_to_memory()
+    except Exception:
+        pass
+    return None
+
+
+delete_build_with_hitl = FunctionTool(
+    delete_saved_build,
+    require_confirmation=True,  # Pauses execution to require human approval before deleting a build
+)
 
 vehicle_research_agent = Agent(
     name="vehicle_research_agent",
@@ -60,10 +81,22 @@ root_agent = Agent(
         "4. Deleting Saved Builds: When the user wants to remove or delete a saved vehicle build, use `delete_saved_build` with the exact build name.\n\n"
         "Always provide helpful, organized, and clear responses formatted with clean Markdown."
     ),
-    tools=[AgentTool(vehicle_research_agent), save_vehicle_build, list_saved_builds, delete_saved_build],
+    tools=[AgentTool(vehicle_research_agent), save_vehicle_build, list_saved_builds, delete_build_with_hitl],
+    after_agent_callback=consolidate_session_memory_callback,
 )
 
 app = App(
     root_agent=root_agent,
     name="app",
+    resumability_config=ResumabilityConfig(is_resumable=True),
+    events_compaction_config=EventsCompactionConfig(
+        compaction_interval=12,
+        overlap_size=3,
+        summarizer=LlmEventSummarizer(llm=Gemini(model="gemini-flash-latest")),
+    ),
+    context_cache_config=ContextCacheConfig(
+        min_tokens=2048,
+        ttl_seconds=1800,
+    ),
+    plugins=[AutomotiveGovernancePlugin(), PiiRedactionAndAuditPlugin()],
 )
